@@ -35,6 +35,21 @@ def upload():
 
 
 class PostmanContract(unittest.TestCase):
+    def test_wroom_without_image_fusion(self):
+        data = upload()
+        data.pop("vision", None)
+        data.update(
+            board="smartdb_wroom",
+            fusion_available=False,
+            current_valid=False,
+            current=None,
+            current_fault="adc_config_write_failed",
+            current_samples=0,
+            current_raw_min=None,
+            current_raw_max=None,
+        )
+        telemetry_validator().validate(data)
+
     def test_bench_upload(self):
         data = upload()
         telemetry_validator().validate(data)

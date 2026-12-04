@@ -1,4 +1,4 @@
-if(IDF_TARGET STREQUAL "esp32s3")
+if(IDF_TARGET STREQUAL "esp32s3" OR SMARTDB_WROOM)
     idf_component_register(SRCS "MLX90640_API.c" INCLUDE_DIRS "include")
 else()
     idf_component_register()

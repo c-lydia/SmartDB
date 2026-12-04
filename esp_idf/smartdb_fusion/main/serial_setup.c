@@ -1,4 +1,5 @@
 #include "serial_setup.h"
+#include "board_config.h"
 #include "device_settings.h"
 #include "network.h"
 #include "driver/uart.h"
@@ -11,9 +12,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || SMARTDB_WROOM
 #include "system_control.h"
-#define BOARD "smartdb_s3"
+#define BOARD SMARTDB_BOARD_NAME
 #else
 #define BOARD "esp32cam"
 #endif
@@ -82,11 +83,11 @@ static void process(const char *line) {
             }
 
             cJSON_AddStringToObject(response, "ip", address);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || SMARTDB_WROOM
             system_add_status(response);
 #endif
         } else if (!strcmp(op, "save_settings")) {
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || SMARTDB_WROOM
             system_request_open();
 #endif
             e = device_settings_save(data);
@@ -95,12 +96,12 @@ static void process(const char *line) {
                 cJSON_AddBoolToObject(response, "restart_required", true);
             }
         } else if (!strcmp(op, "restart")) {
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || SMARTDB_WROOM
             system_request_open();
 #endif
             e = ESP_OK;
             restart = true;
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 || SMARTDB_WROOM
         } else if (!strcmp(op, "read_control")) {
             e = ESP_OK;
             cJSON_AddItemToObject(response, "config", system_config_json());

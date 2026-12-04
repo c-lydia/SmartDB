@@ -1,4 +1,5 @@
 #include "system_control.h"
+#include "board_config.h"
 #include "project_config.h"
 #include "protection.h"
 #include "sensor_bus.h"
@@ -47,6 +48,10 @@ static uint32_t boot_id, event_sequence;
 static event_t history[16];
 static unsigned history_count;
 static i2c_master_dev_handle_t adc;
+static const char *current_fault = "starting";
+static unsigned current_samples;
+static int current_raw_min = INT16_MAX, current_raw_max = INT16_MIN;
+static esp_err_t current_error;
 
 static void persist_task(void *arg) {
     (void)arg;
@@ -90,17 +95,17 @@ static void persist_task(void *arg) {
 
 static void outputs(int64_t now) {
     bool armed = controller.state == PC_ARMED && !SMARTDB_DEMO;
-    gpio_set_level(4, armed);
+    gpio_set_level(SMARTDB_RELAY_GPIO, armed);
     bool trip = controller.state == PC_TRIPPED;
-    gpio_set_level(6, trip);
-    gpio_set_level(7, armed);
-    gpio_set_level(8, !armed && !trip);
+    gpio_set_level(SMARTDB_LED_RED, trip);
+    gpio_set_level(SMARTDB_LED_GREEN, armed);
+    gpio_set_level(SMARTDB_LED_BLUE, !armed && !trip);
     /* The PCB buzzer type is unresolved; keep drive off unless explicitly selected as active. */
 #if SMARTDB_ACTIVE_BUZZER
-    gpio_set_level(5, trip && ((now / 250000) % 4 == 0));
+    gpio_set_level(SMARTDB_BUZZER_GPIO, trip && ((now / 250000) % 4 == 0));
 #else
     (void)now;
-    gpio_set_level(5, 0);
+    gpio_set_level(SMARTDB_BUZZER_GPIO, 0);
 #endif
 }
 
@@ -115,7 +120,7 @@ static void protection_task(void *arg) {
         int64_t now = esp_timer_get_time();
         bool rearm = false, local_open = false;
 
-        if (gpio_get_level(0)) {
+        if (gpio_get_level(SMARTDB_BUTTON_GPIO)) {
             if (pressed >= 0 && now - pressed >= 2000000) {
                 rearm = true;
                 local_open = true;
@@ -151,7 +156,7 @@ static void protection_task(void *arg) {
         if (changed) {
             if (event_sequence == UINT32_MAX) {
                 storage_ok = false;
-                gpio_set_level(4, 0);
+                gpio_set_level(SMARTDB_RELAY_GPIO, 0);
             } else {
                 event = (event_t){
                     ++event_sequence,
@@ -168,7 +173,7 @@ static void protection_task(void *arg) {
         xSemaphoreGive(mutex);
 
         if (changed && xQueueSend(event_queue, &event, 0) != pdTRUE) {
-            gpio_set_level(4, 0);
+            gpio_set_level(SMARTDB_RELAY_GPIO, 0);
             xSemaphoreTake(mutex, portMAX_DELAY);
             storage_ok = false;
             xSemaphoreGive(mutex);
@@ -192,65 +197,115 @@ static esp_err_t adc_read(uint8_t reg, uint16_t *value) {
 
 static void current_task(void *arg) {
     (void)arg;
-
-    if (sensor_bus_device(0x48, &adc) != ESP_OK) {
+    esp_err_t err = sensor_bus_device(SMARTDB_ADC_ADDRESS, &adc);
+    if (err != ESP_OK) {
+        xSemaphoreTake(mutex, portMAX_DELAY);
+        current_fault = "adc_init_failed";
+        current_error = err;
+        xSemaphoreGive(mutex);
+        ESP_LOGE("sct", "ADS1115 registration failed: %s", esp_err_to_name(err));
         vTaskDelete(NULL);
         return;
     }
+    ESP_LOGI("sct", "ADS1115 0x%02x A0-A1; SCT-013-000, 18 ohm burden; 200 ms RMS",
+             SMARTDB_ADC_ADDRESS);
+    int64_t last_log = -1000000;
+    const char *last_fault = NULL;
 
     for (;;) {
         xSemaphoreTake(mutex, portMAX_DELAY);
         pc_config_t cfg = config;
         xSemaphoreGive(mutex);
         pc_rms_t rms = {0};
-        bool good = true;
+        const char *fault = "ok";
+        err = ESP_OK;
+        int raw_min = INT16_MAX, raw_max = INT16_MIN;
         int64_t start = esp_timer_get_time(), previous = start;
 
         while (esp_timer_get_time() - start < 200000) {
             /* ADS1115: differential AIN0-AIN1, +/-0.256 V, single shot, 860 SPS, comparator off. */
             uint8_t command[3] = {1, 0x8b, 0xe3};
-
-            if (i2c_master_transmit(adc, command, 3, 20) != ESP_OK) {
-                good = false;
+            err = i2c_master_transmit(adc, command, 3, 20);
+            if (err != ESP_OK) {
+                fault = "adc_config_write_failed";
                 break;
             }
-
             int64_t conversion_start = esp_timer_get_time();
             uint16_t status = 0, raw = 0;
             do {
                 vTaskDelay(pdMS_TO_TICKS(2));
-
-                if (adc_read(1, &status) != ESP_OK) {
-                    good = false;
+                err = adc_read(1, &status);
+                if (err != ESP_OK) {
                     break;
                 }
             } while (!(status & 0x8000) && esp_timer_get_time() - conversion_start < 15000);
-
-            if (!good || !(status & 0x8000) || adc_read(0, &raw) != ESP_OK) {
-                good = false;
+            if (err != ESP_OK) {
+                fault = "adc_status_read_failed";
                 break;
             }
-
+            if (!(status & 0x8000)) {
+                fault = "adc_conversion_timeout";
+                err = ESP_ERR_TIMEOUT;
+                break;
+            }
+            err = adc_read(0, &raw);
+            if (err != ESP_OK) {
+                fault = "adc_sample_read_failed";
+                break;
+            }
             int64_t now = esp_timer_get_time();
             int16_t code = (int16_t)raw;
+            if (code < raw_min) {
+                raw_min = code;
+            }
+            if (code > raw_max) {
+                raw_max = code;
+            }
             pc_rms_add(&rms, code);
-
-            if (rms.invalid || now - previous > 20000) {
-                good = false;
+            if (rms.invalid) {
+                fault = "adc_clipped";
                 break;
             }
-
+            if (now - previous > 20000) {
+                fault = "sample_gap_over_20ms";
+                break;
+            }
             previous = now;
         }
 
-        xSemaphoreTake(mutex, portMAX_DELAY);
         float amperes = pc_rms_current(&rms, cfg.current_scale_a_per_v);
-        input.current_valid = good && isfinite(amperes) && config.version == cfg.version;
+        if (!strcmp(fault, "ok") && !isfinite(amperes)) {
+            fault = rms.count < 32 ? "insufficient_samples" : "invalid_rms";
+        }
+        xSemaphoreTake(mutex, portMAX_DELAY);
+        if (config.version != cfg.version) {
+            fault = "config_changed";
+        }
+        bool valid = !strcmp(fault, "ok");
+        input.current_valid = valid;
         input.current_time_us = esp_timer_get_time();
-        input.current_a = input.current_valid ? amperes : NAN;
+        input.current_a = valid ? amperes : NAN;
+        current_fault = fault;
+        current_error = err;
+        current_samples = rms.count;
+        current_raw_min = raw_min;
+        current_raw_max = raw_max;
         xSemaphoreGive(mutex);
 
-        if (!good) {
+        int64_t now = esp_timer_get_time();
+        if (now - last_log >= 1000000 || !last_fault || strcmp(last_fault, fault)) {
+            if (valid) {
+                ESP_LOGI("sct", "Irms=%.4f A samples=%u raw_min=%d raw_max=%d",
+                         (double)amperes, (unsigned)rms.count, raw_min, raw_max);
+            } else {
+                ESP_LOGW("sct", "Current unavailable: %s (%s), samples=%u; SDA=%d SCL=%d addr=0x%02x",
+                         fault, esp_err_to_name(err), (unsigned)rms.count,
+                         SMARTDB_I2C_SDA, SMARTDB_I2C_SCL, SMARTDB_ADC_ADDRESS);
+            }
+            last_log = now;
+            last_fault = fault;
+        }
+        if (!valid) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -297,14 +352,18 @@ static void thermal_task(void *arg) {
 
 esp_err_t system_start(void) {
     gpio_config_t pins = {
-        .pin_bit_mask = (1ULL << 4) | (1ULL << 5) | (1ULL << 6) | (1ULL << 7) | (1ULL << 8),
+        .pin_bit_mask = (1ULL << SMARTDB_RELAY_GPIO) | (1ULL << SMARTDB_BUZZER_GPIO) |
+                       (1ULL << SMARTDB_LED_RED) | (1ULL << SMARTDB_LED_GREEN) |
+                       (1ULL << SMARTDB_LED_BLUE),
         .mode = GPIO_MODE_OUTPUT
     };
-    gpio_set_level(4, 0);
+    gpio_set_level(SMARTDB_RELAY_GPIO, 0);
     ESP_ERROR_CHECK(gpio_config(&pins));
-    gpio_set_level(4, 0);
+    gpio_set_level(SMARTDB_RELAY_GPIO, 0);
     gpio_config_t button = {
-        .pin_bit_mask = 1, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE
+        .pin_bit_mask = 1ULL << SMARTDB_BUTTON_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE
     };
     ESP_ERROR_CHECK(gpio_config(&button));
     esp_err_t e = nvs_flash_init();
@@ -403,6 +462,20 @@ void system_add_status(cJSON *root) {
         root,
         "current",
         input.current_valid && now - input.current_time_us <= 500000 ? input.current_a : NAN
+    );
+    bool current_fresh = input.current_valid && now - input.current_time_us <= 500000;
+    cJSON_AddBoolToObject(root, "current_valid", current_fresh);
+    cJSON_AddStringToObject(
+        root, "current_fault", SMARTDB_DEMO ? "demo_disabled" :
+        input.current_valid && !current_fresh ? "stale" : current_fault
+    );
+    cJSON_AddStringToObject(root, "current_error", esp_err_to_name(current_error));
+    cJSON_AddNumberToObject(root, "current_samples", current_samples);
+    cJSON_AddNumberToObject(
+        root, "current_raw_min", current_raw_min <= current_raw_max ? current_raw_min : NAN
+    );
+    cJSON_AddNumberToObject(
+        root, "current_raw_max", current_raw_min <= current_raw_max ? current_raw_max : NAN
     );
     cJSON_AddNumberToObject(
         root,
@@ -534,7 +607,7 @@ esp_err_t system_config_apply(const cJSON *j) {
     }
 
     open_requested = true;
-    gpio_set_level(4, 0);
+    gpio_set_level(SMARTDB_RELAY_GPIO, 0);
     config.commissioned = false;
     xSemaphoreGive(mutex);
     esp_err_t e = nvs_set_blob(storage, "config", &cfg, sizeof(cfg));
@@ -610,7 +683,7 @@ esp_err_t system_config_set(httpd_req_t *req) {
 void system_request_open(void) {
     xSemaphoreTake(mutex, portMAX_DELAY);
     open_requested = true;
-    gpio_set_level(4, 0);
+    gpio_set_level(SMARTDB_RELAY_GPIO, 0);
     xSemaphoreGive(mutex);
 }
 

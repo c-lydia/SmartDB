@@ -21,7 +21,23 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / ".setup.json"
-TARGETS = {"smartdb_s3": "SmartDB main board", "esp32cam": "ESP32-CAM"}
+TARGETS = {
+    "smartdb_wroom": "ESP32 DevKit V1 main board",
+    "smartdb_s3": "SmartDB S3 main board",
+    "esp32cam": "ESP32-CAM",
+}
+
+
+def main_target(profile):
+    target = profile.get("main_target")
+    if target is None:
+        # Preserve existing S3 profiles; new installations use the DevKit V1.
+        target = "smartdb_s3" if "smartdb_s3" in profile.get("devices", {}) else "smartdb_wroom"
+    if target not in ("smartdb_wroom", "smartdb_s3"):
+        raise ValueError("Select smartdb_wroom or smartdb_s3 as the main board.")
+    return target
+
+
 FIELDS = {
     "wifi_ssid": 32,
     "wifi_password": 63,
@@ -239,7 +255,8 @@ def edit_profile(profile):
     settings["camera_id"] = ask("Camera name", settings["camera_id"])
     settings["installation_id"] = ask("Installation name", settings["installation_id"])
     settings["camera_url"] = ask(
-        "Camera capture URL (updated automatically when camera connects)", settings["camera_url"]
+        "Camera capture URL (updated automatically when camera connects)",
+        settings["camera_url"],
     )
     print("A shared camera/API token is generated automatically and reused for both boards.")
     if yes("Change the shared token? Both boards will need their settings applied again"):
@@ -285,7 +302,10 @@ def choose_port(profile, target):
 
 
 def pio_path():
-    candidates = [Path(sys.executable).with_name("pio"), Path.home() / ".platformio/penv/bin/pio"]
+    candidates = [
+        Path(sys.executable).with_name("pio"),
+        Path.home() / ".platformio/penv/bin/pio",
+    ]
     for path in candidates:
         if path.is_file():
             return str(path)
@@ -397,8 +417,9 @@ def control_config(current, amperes, temperature, scale, commissioned):
 
 
 def protection(profile):
-    with Device(choose_port(profile, "smartdb_s3")) as device:
-        check_board(device.request("info"), "smartdb_s3")
+    target = main_target(profile)
+    with Device(choose_port(profile, target)) as device:
+        check_board(device.request("info"), target)
         current = device.request("read_control")["config"]
         print("\nProtection limits (saved immediately; no rebuild).")
         amperes = ask("Current trip limit, A (maximum 1)", str(current["current_limit_a"]))
@@ -426,17 +447,18 @@ def status(profile, target):
 
 
 def open_relay(profile):
-    with Device(choose_port(profile, "smartdb_s3")) as device:
-        check_board(device.request("info"), "smartdb_s3")
+    target = main_target(profile)
+    with Device(choose_port(profile, target)) as device:
+        check_board(device.request("info"), target)
         device.request("open_relay")
     print("Relay opened. A latched trip is not cleared.")
 
 
 def viewer(profile):
-    ip = profile["devices"].get("smartdb_s3", {}).get("ip", "")
+    ip = profile["devices"].get(main_target(profile), {}).get("ip", "")
     if not ip:
         raise ValueError("Set up the main board first so its address is known.")
-    print("Opening the local viewer. Use the shared token when prompted.")
+    print("Opening the local sensor / image viewer. Use the shared token when prompted.")
     if yes("Show the token here so you can copy it into the viewer?"):
         print(profile["settings"]["api_token"])
     webbrowser.open(f"http://{ip}/")
@@ -446,11 +468,12 @@ def main():
     profile = load_profile()
     print("\nSmartDB setup — two boards, one menu")
     while True:
+        print(f"\nMain board: {TARGETS[main_target(profile)]}")
         print(
             "\n  1  Wi-Fi and connection settings\n  2  Set up ESP32-CAM (do this first)\n"
             "  3  Set up SmartDB main board\n  4  Change protection limits\n"
             "  5  Board status\n  6  Open relay\n  7  Build / update firmware\n"
-            "  8  Open fused-image viewer\n  0  Exit"
+            "  8  Open sensor / image viewer\n  9  Select main board\n  0  Exit"
         )
         choice = input("\nChoose: ").strip()
         try:
@@ -459,14 +482,14 @@ def main():
             if choice == "1":
                 edit_profile(profile)
             elif choice in ("2", "3"):
-                provision(profile, "esp32cam" if choice == "2" else "smartdb_s3")
+                provision(profile, "esp32cam" if choice == "2" else main_target(profile))
             elif choice == "4":
                 protection(profile)
             elif choice == "5":
                 target = (
                     "esp32cam"
                     if yes("Read camera status? (No selects main board)")
-                    else "smartdb_s3"
+                    else main_target(profile)
                 )
                 status(profile, target)
             elif choice == "6":
@@ -475,7 +498,7 @@ def main():
                 target = (
                     "esp32cam"
                     if yes("Build the camera firmware? (No selects main board)")
-                    else "smartdb_s3"
+                    else main_target(profile)
                 )
                 port = choose_port(profile, target) if yes("Flash after building?") else None
                 if port:
@@ -490,6 +513,16 @@ def main():
                 build(target, port)
             elif choice == "8":
                 viewer(profile)
+            elif choice == "9":
+                target = ask("Main board: smartdb_wroom or smartdb_s3", main_target(profile))
+                main_target({"main_target": target})
+                profile["main_target"] = target
+                try:
+                    validate_settings(profile["settings"])
+                except ValueError:
+                    print("Board selected for this session; saved with connection settings.")
+                else:
+                    save_profile(profile)
             else:
                 print("Choose a listed number.")
         except (ValueError, RuntimeError, OSError) as error:

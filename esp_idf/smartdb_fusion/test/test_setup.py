@@ -54,6 +54,40 @@ class FakeSerial:
 
 
 class SetupTests(unittest.TestCase):
+    def test_main_board_selection_preserves_existing_s3_profiles(self):
+        self.assertEqual(setup.main_target(profile()), "smartdb_wroom")
+        existing = profile()
+        existing["devices"]["smartdb_s3"] = {"port": "fake"}
+        self.assertEqual(setup.main_target(existing), "smartdb_s3")
+        existing["main_target"] = "smartdb_wroom"
+        self.assertEqual(setup.main_target(existing), "smartdb_wroom")
+        with self.assertRaises(ValueError):
+            setup.main_target({"main_target": "esp32cam"})
+
+    def test_wroom_identity_and_upload_target(self):
+        setup.check_board({"protocol": 1, "board": "smartdb_wroom"}, "smartdb_wroom")
+        with self.assertRaises(ValueError):
+            setup.check_board({"protocol": 1, "board": "esp32cam"}, "smartdb_wroom")
+        with (
+            patch.object(setup, "pio_path", return_value="/fake/pio"),
+            patch.object(setup.subprocess, "run") as run,
+        ):
+            run.return_value.returncode = 0
+            setup.build("smartdb_wroom", "/dev/ttyUSB0")
+            self.assertEqual(
+                run.call_args.args[0],
+                [
+                    "/fake/pio",
+                    "run",
+                    "-e",
+                    "smartdb_wroom",
+                    "-t",
+                    "upload",
+                    "--upload-port",
+                    "/dev/ttyUSB0",
+                ],
+            )
+
     def test_profile_persistence_and_permissions(self):
         data = profile()
         with tempfile.TemporaryDirectory() as directory:
@@ -167,7 +201,8 @@ class SetupTests(unittest.TestCase):
     def test_camera_provisioning_without_reflash(self):
         data = profile()
         data["settings"].update(
-            telemetry_url="https://server.example/telemetry", telemetry_token="cloud-secret"
+            telemetry_url="https://server.example/telemetry",
+            telemetry_token="cloud-secret",
         )
         calls = []
 

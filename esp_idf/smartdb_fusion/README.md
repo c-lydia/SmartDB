@@ -1,9 +1,12 @@
 # SmartDB v2 system firmware
 
-One **PlatformIO project using ESP-IDF**, with two firmware targets:
+**Using ESP32 DevKit V1? Start with the [step-by-step wiring and setup guide](DEVKIT_V1_SETUP.md).**
+
+One **PlatformIO project using ESP-IDF**, with selectable main-controller and camera targets:
 
 | Target | Board | Responsibilities |
 |---|---|---|
+| `smartdb_wroom` (default) | ESP32-WROOM DevKit V1, 4 MB flash, no PSRAM | AC current, thermal sensing, local cutoff, USB/HTTP status and HTTPS telemetry; no image fusion |
 | `smartdb_s3` | SmartDB v2 ESP32-S3-WROOM-1-N16R8 | AC current, thermal sensing, local cutoff, configuration/event storage, RGB–thermal fusion, HTTP status and HTTPS telemetry |
 | `esp32cam` | Separate AI Thinker ESP32-CAM + USB programmer base | Fresh QVGA JPEG capture over Wi-Fi |
 | `smartdb_s3_demo` | Same S3, optional demonstration | Synthetic fusion, relay always disabled; not another required board |
@@ -12,6 +15,56 @@ PlatformIO compiles and links the source files automatically. **Flash one image 
 not one file at a time.** J6 supplies the external camera's USB power; image data uses Wi-Fi.
 The MLX90640 connects to the S3 over I²C. The existing older SD-card camera experiment is
 separate from this project.
+
+## ESP32 DevKit V1 (WROOM)
+
+Use `smartdb_wroom` for the replacement main board. It runs the same SCT/ADS1115,
+MLX90640 and protection code as the S3. It does not allocate PSRAM or fuse camera
+images. Missing thermal data still prevents relay arming; current readings remain
+available independently. The S3 and separate ESP32-CAM targets remain available.
+
+Connections use **GPIO numbers**, not physical header positions:
+
+| Connection | DevKit V1 |
+|---|---|
+| ADS1115 VDD / GND | 3V3 / GND; I²C pull-ups must be to 3.3 V |
+| ADS1115 SDA / SCL | GPIO21 / GPIO22 |
+| ADS1115 ADDR | GND (address `0x48`) |
+| ADS1115 A0 / A1 | SCT analog front-end outputs; differential measurement |
+| MLX90640 SDA / SCL | Same GPIO21 / GPIO22 bus, address `0x33` |
+| Relay driver control | GPIO4, active high, same logic as S3; not a bare relay coil |
+| Buzzer driver | GPIO5; disabled unless `SMARTDB_ACTIVE_BUZZER` is enabled |
+| RGB LED red / green / blue | GPIO25 / GPIO26 / GPIO27, with appropriate resistors |
+| Local re-arm button | BOOT GPIO0 |
+
+For the **SCT-013-000 (100 A : 50 mA)**, keep the schematic's 18 Ω burden,
+bias and input protection circuit. The ADS measures A0 minus A1 across the
+conditioned burden voltage. A0/A1 are chip pins 4/5, but use the labels on a
+breakout. Do not connect the relay's switched load voltage to the ADC or CT
+signal cable. The CT clamp surrounds one insulated AC load conductor. Different
+SCT variants need their own interface/scaling. The current limit remains the
+existing 1 A bench limit.
+
+The S3's GPIO6–11 cannot be reused on WROOM because they serve its flash.
+The board mappings are in `config/board_config.h`.
+
+```sh
+pio run -e smartdb_wroom
+pio run -e smartdb_wroom -t upload --upload-port /dev/ttyUSB0
+pio device monitor -b 115200 -p /dev/ttyUSB0
+```
+
+Serial prints `sct: Irms=... A samples=... raw_min=... raw_max=...` approximately
+once per second, or a named fault with I²C error details. This works without Wi-Fi.
+USB `SMARTDB {"id":"check","op":"info"}` and authenticated `/status` also expose
+`current`, `current_valid`, `current_fault`, `current_error`, `current_samples`,
+`current_raw_min`, and `current_raw_max`. `current: null` means unavailable; it is
+not a measured zero. Raw extrema describe the last attempted window.
+
+In `./setup.sh`, new profiles default to DevKit V1. Option **9 — Select main board**
+switches between WROOM and S3. Previously provisioned S3 profiles keep their board
+selection. Option 8 opens a sensor status page on WROOM and the fused-image viewer
+on S3. Startup always leaves the relay open; local re-arm rules are unchanged.
 
 This implements the **isolated low-voltage AC monitoring bench scope, up to 1 A**.
 The PCB logic supply remains DC; do not apply AC to its DC power input. Relay contact
@@ -32,25 +85,29 @@ It presents a numbered menu, so normal setup does not require editing headers or
 build/flash commands:
 
 For setup, connect the camera's programmer base **directly to the computer** with a USB
-data cable; connect the main board through **J4 USB-C**. J6 on SmartDB supplies camera power
+data cable. Connect a DevKit V1 through its onboard USB port, or an S3 PCB through **J4 USB-C**. J6 on SmartDB supplies camera power
 only and cannot carry setup commands or program the camera. Move the camera's USB cable
 to J6 for normal operation after programming; do not connect two USB power sources to its
 single programmer port. Neither board needs Wi-Fi to accept USB setup commands.
 
+First choose **9 — Select main board** and select `smartdb_wroom` for DevKit V1 or
+`smartdb_s3` for the S3 PCB. WROOM sensing does not require the separate ESP32-CAM;
+skip camera provisioning when using only the sensor controller.
+
 1. **Wi-Fi and connection settings:** enter the 2.4 GHz WPA2 network name/password,
    camera/installation names and optional telemetry endpoint. Password entry is hidden.
-   A shared API token is generated for the camera and S3 automatically.
+   A shared API token is generated for the camera and main controller automatically.
 2. **Set up ESP32-CAM:** connect the camera's USB programmer base and select the detected
    port. If the board has older/no setup firmware, the menu offers to build and flash it.
    It then saves settings, restarts, checks Wi-Fi and remembers the camera IP.
-3. **Set up SmartDB main board:** connect the S3 board and follow the same process.
+3. **Set up SmartDB main board:** connect the selected controller and follow the same process.
    The camera address from step 2 is supplied automatically.
 4. **Change protection limits:** read current settings, enter limits/calibration and choose
    whether to mark the installation commissioned. The version increments automatically,
    the board saves the update, and the relay remains open until physical re-arm.
 
 The same menu reads board status, opens the relay, builds/updates either firmware, and opens
-the fused-image viewer. It verifies the board type before applying settings. Serial monitors
+the sensor status page (WROOM) or fused-image viewer (S3). It verifies the board type before applying settings. Serial monitors
 must be closed because the setup tool needs exclusive access to the port.
 
 **Wi-Fi, API token, camera URL/ID, installation ID and telemetry settings now live in NVS
@@ -63,18 +120,18 @@ The local `.setup.json` profile remembers shared settings and device addresses, 
 and is written with owner-only permissions on POSIX. It contains secrets in plaintext; it is
 not encrypted. Firmware status responses omit passwords/tokens. Physical USB access is the
 authorization boundary for provisioning; the network API still requires its bearer token.
-Saving connection settings on the S3 opens the relay before storage/restart. There is no
+Saving connection settings on the main controller opens the relay before storage/restart. There is no
 USB or network command to energize/re-arm it.
 
 If Wi-Fi does not connect within the menu's check window, saved settings remain on the board
 and USB remains usable. Correct the settings and apply again. Reserve the camera's DHCP IP
-in the router; if it changes, set up the camera again and apply its new address to the S3.
+in the router; if it changes, set up the camera again and apply its new address to the S3 when using image fusion.
 Network changes are applied to each board separately, not broadcast wirelessly.
 
 `config/local_config.h` remains an optional developer fallback when no saved NVS settings
 exist. Saved connection settings take precedence over those compile-time defaults. Thermal
 emissivity/buzzer selection and measured image calibration remain build-time settings.
-S3 sensing/protection continue independently of Wi-Fi and of the setup menu.
+Controller sensing/protection continue independently of Wi-Fi and of the setup menu.
 
 ### What each menu item does
 
@@ -82,12 +139,13 @@ S3 sensing/protection continue independently of Wi-Fi and of the setup menu.
 |---|---|---|
 | 1 — Wi-Fi and connection settings | Edit the computer's saved setup profile | Apply to each board with 2 or 3 |
 | 2 — Set up ESP32-CAM | Provision camera; offer initial flash if setup firmware is missing | Saves to camera NVS, then restarts and checks Wi-Fi |
-| 3 — Set up SmartDB main board | Provision S3 with shared settings and camera address | Saves to S3 NVS, then restarts and checks Wi-Fi |
+| 3 — Set up SmartDB main board | Provision the selected WROOM/S3 controller | Saves to controller NVS, then restarts and checks Wi-Fi |
 | 4 — Change protection limits | Read, validate, version and save limits/current calibration | Immediate; opens relay, physical re-arm required |
 | 5 — Board status | Read selected board over USB without revealing credentials | Read-only; works offline |
-| 6 — Open relay | De-energize S3 relay | Immediate; does not clear a trip |
+| 6 — Open relay | De-energize the selected controller's relay | Immediate; does not clear a trip |
 | 7 — Build / update firmware | Build camera or main-board image; optionally flash | Firmware changes require flashing; saved NVS survives a normal update |
-| 8 — Open fused-image viewer | Open the remembered S3 IP in the browser | Requires reachable Wi-Fi; can reveal the shared token on request |
+| 8 — Open sensor / image viewer | Open the selected controller's IP in the browser | Sensor status on WROOM, image fusion on S3; requires reachable Wi-Fi |
+| 9 — Select main board | Choose `smartdb_wroom` or `smartdb_s3` | Select before building, provisioning or reading controller status |
 | 0 — Exit | Close the menu | Boards keep running independently |
 
 ### Where configuration lives
