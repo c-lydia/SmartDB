@@ -50,6 +50,19 @@ class PostmanContract(unittest.TestCase):
         )
         telemetry_validator().validate(data)
 
+    def test_wroom_reduced_fusion_metadata(self):
+        data = upload()
+        data["vision"].update(
+            board="smartdb_wroom",
+            fusion_available=True,
+            cloud_preview_available=False,
+            preview_width=80,
+            preview_height=60,
+            source_width=320,
+            source_height=240,
+        )
+        telemetry_validator().validate(data)
+
     def test_bench_upload(self):
         data = upload()
         telemetry_validator().validate(data)

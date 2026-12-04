@@ -53,6 +53,18 @@ bool fc_render(
     uint8_t *fused,
     size_t buffer_size
 );
+/* Render a reduced RGB preview using the full-resolution calibration. Pixel
+ * centres map through the centre of each source block. rgb == fused is supported.
+ * Region measurements must still use fc_measure() with the original calibration. */
+bool fc_render_preview(
+    const fc_calibration_t *cal,
+    const fc_thermal_t *thermal,
+    const uint8_t *rgb,
+    uint8_t *fused,
+    unsigned width,
+    unsigned height,
+    size_t buffer_size
+);
 bool fc_measure(
     const fc_calibration_t *cal,
     const fc_thermal_t *thermal,

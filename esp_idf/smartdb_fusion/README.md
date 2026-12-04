@@ -6,22 +6,26 @@ One **PlatformIO project using ESP-IDF**, with selectable main-controller and ca
 
 | Target | Board | Responsibilities |
 |---|---|---|
-| `smartdb_wroom` (default) | ESP32-WROOM DevKit V1, 4 MB flash, no PSRAM | AC current, thermal sensing, local cutoff, USB/HTTP status and HTTPS telemetry; no image fusion |
+| `smartdb_wroom` (default) | ESP32-WROOM DevKit V1, 4 MB flash, no PSRAM | AC current, thermal sensing, local cutoff, Wi-Fi RGB–thermal fusion at 80×60, USB/HTTP status and HTTPS telemetry |
 | `smartdb_s3` | SmartDB v2 ESP32-S3-WROOM-1-N16R8 | AC current, thermal sensing, local cutoff, configuration/event storage, RGB–thermal fusion, HTTP status and HTTPS telemetry |
 | `esp32cam` | Separate AI Thinker ESP32-CAM + USB programmer base | Fresh QVGA JPEG capture over Wi-Fi |
 | `smartdb_s3_demo` | Same S3, optional demonstration | Synthetic fusion, relay always disabled; not another required board |
 
 PlatformIO compiles and links the source files automatically. **Flash one image per board,
 not one file at a time.** J6 supplies the external camera's USB power; image data uses Wi-Fi.
-The MLX90640 connects to the S3 over I²C. The existing older SD-card camera experiment is
+The MLX90640 connects to the selected main controller over I²C. The existing older SD-card camera experiment is
 separate from this project.
 
 ## ESP32 DevKit V1 (WROOM)
 
 Use `smartdb_wroom` for the replacement main board. It runs the same SCT/ADS1115,
-MLX90640 and protection code as the S3. It does not allocate PSRAM or fuse camera
-images. Missing thermal data still prevents relay arming; current readings remain
-available independently. The S3 and separate ESP32-CAM targets remain available.
+MLX90640, protection and fusion code as the S3. A separate ESP32-CAM sends QVGA
+JPEGs over Wi-Fi; WROOM decodes and blends an 80×60 preview in internal RAM without
+PSRAM. Image buffers use about 65 KiB by overlaying in place and reusing JPEG storage
+for the BMP. Missing camera/calibration data disables the overlay without blocking
+local sensing/protection. The MLX90640 remains on I²C GPIO21/22. No custom PCB or
+wired RGB camera link is required. See the [human guide](DEVKIT_V1_SETUP.md#5-calibrate-and-verify-wi-fi-fusion)
+for camera setup, memory limits and calibration.
 
 Connections use **GPIO numbers**, not physical header positions:
 
@@ -63,8 +67,8 @@ not a measured zero. Raw extrema describe the last attempted window.
 
 In `./setup.sh`, new profiles default to DevKit V1. Option **9 — Select main board**
 switches between WROOM and S3. Previously provisioned S3 profiles keep their board
-selection. Option 8 opens a sensor status page on WROOM and the fused-image viewer
-on S3. Startup always leaves the relay open; local re-arm rules are unchanged.
+selection. Option 8 opens the fused-image viewer on either controller (80×60 WROOM,
+320×240 S3). Startup always leaves the relay open; local re-arm rules are unchanged.
 
 This implements the **isolated low-voltage AC monitoring bench scope, up to 1 A**.
 The PCB logic supply remains DC; do not apply AC to its DC power input. Relay contact
@@ -91,8 +95,8 @@ to J6 for normal operation after programming; do not connect two USB power sourc
 single programmer port. Neither board needs Wi-Fi to accept USB setup commands.
 
 First choose **9 — Select main board** and select `smartdb_wroom` for DevKit V1 or
-`smartdb_s3` for the S3 PCB. WROOM sensing does not require the separate ESP32-CAM;
-skip camera provisioning when using only the sensor controller.
+`smartdb_s3` for the S3 PCB. Set up the separate ESP32-CAM first for Wi-Fi image
+fusion on either controller. Sensor-only operation still works without the RGB camera.
 
 1. **Wi-Fi and connection settings:** enter the 2.4 GHz WPA2 network name/password,
    camera/installation names and optional telemetry endpoint. Password entry is hidden.
@@ -107,7 +111,7 @@ skip camera provisioning when using only the sensor controller.
    the board saves the update, and the relay remains open until physical re-arm.
 
 The same menu reads board status, opens the relay, builds/updates either firmware, and opens
-the sensor status page (WROOM) or fused-image viewer (S3). It verifies the board type before applying settings. Serial monitors
+the fused-image viewer and sensor status. It verifies the board type before applying settings. Serial monitors
 must be closed because the setup tool needs exclusive access to the port.
 
 **Wi-Fi, API token, camera URL/ID, installation ID and telemetry settings now live in NVS
@@ -125,7 +129,7 @@ USB or network command to energize/re-arm it.
 
 If Wi-Fi does not connect within the menu's check window, saved settings remain on the board
 and USB remains usable. Correct the settings and apply again. Reserve the camera's DHCP IP
-in the router; if it changes, set up the camera again and apply its new address to the S3 when using image fusion.
+in the router; if it changes, set up the camera again and apply its new address to the main controller when using image fusion.
 Network changes are applied to each board separately, not broadcast wirelessly.
 
 `config/local_config.h` remains an optional developer fallback when no saved NVS settings
@@ -144,7 +148,7 @@ Controller sensing/protection continue independently of Wi-Fi and of the setup m
 | 5 — Board status | Read selected board over USB without revealing credentials | Read-only; works offline |
 | 6 — Open relay | De-energize the selected controller's relay | Immediate; does not clear a trip |
 | 7 — Build / update firmware | Build camera or main-board image; optionally flash | Firmware changes require flashing; saved NVS survives a normal update |
-| 8 — Open sensor / image viewer | Open the selected controller's IP in the browser | Sensor status on WROOM, image fusion on S3; requires reachable Wi-Fi |
+| 8 — Open sensor / image viewer | Open the selected controller's IP in the browser | 80×60 fusion on WROOM, 320×240 on S3; requires reachable Wi-Fi |
 | 9 — Select main board | Choose `smartdb_wroom` or `smartdb_s3` | Select before building, provisioning or reading controller status |
 | 0 — Exit | Close the menu | Boards keep running independently |
 
@@ -153,12 +157,12 @@ Controller sensing/protection continue independently of Wi-Fi and of the setup m
 | Settings | Authoritative storage | How to change |
 |---|---|---|
 | Wi-Fi, shared API token, camera URL/ID, installation ID | Each board's `connection` NVS namespace | Menu 1, then 2 and/or 3; restart is automatic |
-| HTTPS telemetry URL/token | S3 connection NVS; cloud token is not sent to camera | Menu 1, then 3 |
-| Trip limits, current scale, commissioning flag/version | S3 `smartdb` NVS namespace | Menu 4 or authenticated Postman `PUT /config` |
+| HTTPS telemetry URL/token | Controller connection NVS; cloud token is not sent to camera | Menu 1, then 3 |
+| Trip limits, current scale, commissioning flag/version | Controller `smartdb` NVS namespace | Menu 4 or authenticated Postman `PUT /config` |
 | Copy of connection settings and remembered ports/IPs | Computer's ignored `.setup.json` | Menu 1; this file alone does not change either board |
 | Optional compile-time connection defaults | Ignored `config/local_config.h` | Developer fallback only; existing NVS settings take precedence |
-| Thermal emissivity/reflection assumptions, buzzer type | `config/local_config.h` / project defaults | Rebuild and flash S3 |
-| RGB–thermal registration and component regions | `config/calibration.h` | Generate from measured calibration, rebuild and flash S3 |
+| Thermal emissivity/reflection assumptions, buzzer type | `config/local_config.h` / project defaults | Rebuild and flash the selected controller |
+| RGB–thermal registration and component regions | `config/calibration.h` | Generate from measured calibration, rebuild and flash the selected controller |
 
 The setup menu does not measure sensor calibration or camera alignment. Its current-scale
 field accepts a calibration value supplied by the operator. Registration remains disabled
@@ -174,8 +178,8 @@ until real alignment data is installed; Wi-Fi setup alone does not make fusion r
 | No setup response | Release BOOT/IO0 and tap RESET; choose the initial firmware install if it is still running older firmware |
 | Wrong board reported | Select the matching menu entry and USB port; do not apply the other board's firmware |
 | Wi-Fi settings save but no IP appears | Check 2.4 GHz WPA2 SSID/password, then apply again; USB setup remains available |
-| Camera address changed | Set up the camera again, then apply settings to S3; reserve the camera IP in the router |
-| Shared token changed | Apply the same profile to both camera and S3 |
+| Camera address changed | Set up the camera again, then apply settings to the main controller; reserve the camera IP in the router |
+| Shared token changed | Apply the same profile to both camera and main controller |
 | Fused-image request returns 503 | Check `/status` for missing frames, timing, or calibration; USB/Wi-Fi setup does not supply alignment |
 | Setup profile was lost | Re-enter credentials and apply a new shared profile to both boards; device status does not return stored secrets |
 | Config version conflict | Read settings again; menu 4 normally handles the next version automatically |
@@ -285,7 +289,18 @@ starts open. The event list is a bounded diagnostic history, not an unlimited du
 
 ## RGB–thermal fusion
 
-The camera serves JPEGs captured after its request arrives. The S3 decodes RGB, pairs the
+The ESP32-CAM communicates over Wi-Fi with either controller. Source images and
+calibration coordinates remain 320×240. WROOM uses JPEG decoder 1:4 scaling and
+centre-aware overlay rendering to output 80×60; S3 outputs 320×240. Native thermal
+measurements and region definitions do not change with preview size. WROOM accepts
+JPEGs up to 32 KiB and waits 1 second between fusion attempts; S3 retains the 128 KiB
+limit and 250 ms delay. Both use the same freshness and registration checks.
+The 80×60 WROOM image is available through the local viewer and `/fused.bmp`.
+WROOM uploads JSON region measurements but no cloud bitmap, because the cloud bitmap
+contract currently requires 320×240. S3 cloud image uploads remain available.
+
+
+The camera serves JPEGs captured after its request arrives. The main controller decodes RGB, pairs the
 request interval with the MLX capture interval using its own monotonic clock, and requires
 their combined span to fit 500 ms. It does not compare unsynchronized board clocks.
 Images expire after two seconds. Stale or missing imagery never blocks local protection.
@@ -340,7 +355,7 @@ shows the fused image and status after entering the token.
 
 The [implemented Firebase API and team handoff](../../cloud/README.md) provide device
 credentials, persistent telemetry/history, in-app alerts and command acknowledgements.
-The S3 consumes pending commands from accepted telemetry responses and persists the last
+The main controller consumes pending commands from accepted telemetry responses and persists the last
 result for retry handling. Cloud limits preserve local commissioning and calibration,
 open the relay and require physical re-arm. No remote close command exists.
 
@@ -359,7 +374,7 @@ even with no valid fused image; `/fused.bmp` returns 503 until calibrated fresh 
 Optional telemetry setup in the menu takes the **full HTTPS** URL matching
 `POST /api/v1/devices/{device_id}/telemetry` and a separate telemetry bearer token.
 The camera does not receive the cloud telemetry token. The older `SMARTDB_TELEMETRY_URL`
-and `SMARTDB_TELEMETRY_TOKEN` defines remain fallback defaults for the S3.
+and `SMARTDB_TELEMETRY_TOKEN` defines remain fallback defaults for the main controller.
 The publisher verifies the server certificate using ESP-IDF's certificate bundle, rejects
 redirects, sends every five seconds by default (configurable to 5–60 seconds) and expects HTTP 202. It retries the same `sample_id`
 with 5–60 s backoff; a server should deduplicate it. A 12-entry RAM queue discards the oldest

@@ -5,9 +5,20 @@ Use this guide for the **ESP32-WROOM DevKit V1 main controller**. Select the
 
 This build measures AC current through an ADS1115, reads the MLX90640, and uses
 the existing local relay protection logic. It provides serial readings, a browser
-status page and optional HTTPS telemetry. It does **not** produce fused camera
-images because this board has no PSRAM. A separate ESP32-CAM is optional for this
-sensor-only setup.
+fused-image page and optional HTTPS telemetry. It receives **320×240 JPEGs over
+Wi-Fi from a separate ESP32-CAM**, decodes an **80×60 preview**, and blends the
+MLX90640 thermal image on the WROOM itself. No PSRAM or custom PCB is required.
+
+The arrangement is:
+
+- **ESP32-CAM → Wi-Fi → WROOM:** RGB JPEG images, using the configured camera URL.
+- **MLX90640 → I²C GPIO21/22 → WROOM:** native 32×24 temperatures.
+- **WROOM → Wi-Fi → browser:** fused 80×60 BMP plus sensor/region status.
+
+Power each development board through its own suitable USB supply/programmer.
+There is no RGB camera data wire between the boards. Both join the same Wi-Fi
+network; the router must allow communication between clients. The firmware's
+`esp32cam` target uses the AI Thinker camera pin map.
 
 ## 1. Wire the board with power disconnected
 
@@ -130,13 +141,18 @@ On Windows, use PlatformIO's Python to run `python tools/setup.py` instead.
 
 1. Choose **9 — Select main board**, then enter `smartdb_wroom`. This is especially
    important if the saved setup profile was previously used for S3.
-2. Choose **1 — Wi-Fi and connection settings**. Enter the 2.4 GHz WPA2 network
-   name/password and installation details. For WROOM-only sensing, leave the camera
-   defaults and leave telemetry disabled unless you have a configured HTTPS endpoint.
-3. Choose **3 — Set up SmartDB main board**. Select the DevKit's serial port.
-   Settings are saved, the board restarts, and the tool reports its IP address.
-4. Choose **5 — Board status** to inspect the controller, or **8 — Open sensor /
-   image viewer** for the browser status page. The viewer requires the saved API token.
+2. Choose **1 — Wi-Fi and connection settings**. Enter the same 2.4 GHz WPA2 network
+   for both boards, their camera/installation names and the shared API token.
+   Leave telemetry disabled unless you have a configured HTTPS endpoint.
+3. Connect the **ESP32-CAM programmer directly to the computer**, then choose
+   **2 — Set up ESP32-CAM**. Install this project's `esp32cam` firmware if needed.
+   The tool saves its IP and sets the camera URL to `http://CAMERA_IP/capture`.
+4. Connect the **DevKit V1**, then choose **3 — Set up SmartDB main board**. Select
+   its serial port. This saves the matching camera URL, camera ID and API token,
+   restarts the board and reports its IP. Reserve both IPs in the router.
+5. Choose **5 — Board status** for SCT/thermal/control status, or **8 — Open sensor /
+   image viewer** for the fused-image page. Enter the shared API token in the page.
+   Image readiness and region measurements are shown in the page's `/status` data.
 
 The menu can build/upload through option 7 as well. Do not select camera firmware
 for the DevKit. New profiles default to WROOM; existing provisioned S3 profiles
@@ -145,7 +161,49 @@ retain their previous selection until you change it.
 Settings persist in NVS across ordinary firmware uploads. `.setup.json` contains
 local credentials and must stay out of Git. USB status does not reveal passwords.
 
-## 5. Understand relay behavior
+## 5. Calibrate and verify Wi-Fi fusion
+
+Keep the ESP32-CAM configured for **QVGA (320×240)**. The WROOM performs the 4:1
+reduction itself; do not change the camera to 80×60. JPEGs must fit within **32 KiB**.
+If the firmware reports `camera JPEG exceeds preview limit`, increase the numeric
+`jpeg_quality` setting in `main/app_camera.c` to reduce JPEG quality/size, then
+rebuild and upload the camera target. The default camera setting is 12.
+
+A real image overlay needs measured alignment between the two camera views.
+`config/calibration.h` deliberately starts disabled. Follow the
+[RGB–thermal calibration instructions](README.md#rgbthermal-fusion), collect at
+least six corresponding points and define regions, then generate the header:
+
+```sh
+python tools/calibrate.py points.json config/calibration.h
+pio run -e smartdb_wroom -t upload --upload-port /dev/ttyUSB0
+```
+
+Use **320×240 RGB coordinates and 32×24 thermal coordinates** in `points.json`.
+The renderer maps the reduced preview's pixel centres back into the full source
+image automatically. Region temperatures still come from native thermal samples,
+not the reduced RGB preview or interpolated display pixels. Do not enable a fake
+identity calibration to hide an alignment error.
+
+Once both cameras, Wi-Fi, and calibration are ready, open the **WROOM's IP**, not
+the camera's IP, through menu option 8. `/status` should report `ready: true`,
+`preview_width: 80`, `preview_height: 60`, and the calibration version. The image
+comes from `/fused.bmp`. The browser enlarges the preview; this adds no detail.
+Frames that fail the original 500 ms pairing window or two-second freshness check
+are withheld. The fusion loop waits one second between attempts, plus acquisition
+and processing time; a frame rate is not guaranteed.
+
+The fusion image buffers total about **65 KiB**, plus decoder scratch space, task
+stacks, Wi-Fi/TLS and a temporary 14,454-byte HTTP image snapshot. The JSON status
+includes free heap and largest free block for bench diagnosis. Buffer allocation
+failures retry while sensing/control and the status server continue running.
+
+Cloud JSON telemetry includes fusion readiness and region measurements. **WROOM
+bitmap uploads are disabled** because the current cloud endpoint accepts only
+320×240 BMPs. Use the local browser for the 80×60 fused image; S3 cloud bitmap
+uploads are unchanged.
+
+## 6. Understand relay behavior
 
 The relay starts **open**. Default limits are **0.8 A** and **60 °C**, and the
 configuration starts **uncommissioned**.
@@ -173,12 +231,17 @@ can open the relay but cannot close it.
 | Current near zero despite a load | Confirm AC, a single conductor through the clamp, closed clamp, correct SCT/interface, and actual current flow. An unplugged CT can also look like zero. |
 | `MLX initialization failed` | Thermal module power, address `0x33`, and shared I²C wiring. SCT diagnostics still run. |
 | Relay remains open | Inspect commissioning, sensor validity, trip reason and local re-arm conditions. Check active-high driver compatibility. |
+| `fresh camera JPEG unavailable` | Camera power/IP, same LAN, client isolation, shared token and camera ID; use this project's `/capture` firmware, which supplies freshness headers. |
+| `camera alignment not configured` | Generate `config/calibration.h` from measured 320×240 / 32×24 correspondences, then rebuild/upload WROOM. |
+| `camera JPEG decode failed; QVGA required` | Camera must send a valid baseline 320×240 JPEG. |
+| `capture window too wide or frame stale` | Camera Wi-Fi latency and thermal acquisition timing. Do not use an old image to bypass freshness checks. |
+| `fusion buffers unavailable; retrying` | Inspect `/status` heap values, disable optional cloud telemetry while diagnosing, and check for other custom tasks consuming RAM. |
 | PSRAM errors or camera initialization on the DevKit | Wrong target or stale custom configuration. Rebuild/upload `smartdb_wroom`, not `esp32cam` or an S3 image. |
 
 ## Validation status
 
-The WROOM, S3 and ESP32-CAM builds were compiled successfully. Host RMS/protection,
-fusion, MLX failure, settings and cloud-command tests passed, together with 31
-Python setup/calibration/contract tests. WROOM was checked to include the controller
-and sensor sources with PSRAM disabled. **Physical sensor accuracy, wiring and relay
+Host fusion tests cover reduced-preview mapping, in-place rendering, buffer bounds,
+invalid thermal pixels, BMP size, and preservation of native region measurements.
+Build and host-test results are recorded with the change. WROOM uses the shared
+fusion/controller sources with PSRAM disabled. **Physical sensor accuracy, wiring and relay
 behavior still need bench verification; compilation is not hardware validation.**

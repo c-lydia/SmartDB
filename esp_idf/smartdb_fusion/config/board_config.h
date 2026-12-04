@@ -1,5 +1,9 @@
 #pragma once
 
+#ifndef SMARTDB_WROOM
+#define SMARTDB_WROOM 0
+#endif
+
 /* GPIO numbers, not header positions. Keep the S3 PCB mapping unchanged. */
 #if SMARTDB_WROOM
 #define SMARTDB_BOARD_NAME "smartdb_wroom"

@@ -153,17 +153,30 @@ bool fc_bicubic(const fc_thermal_t *t, float x, float y, float *out) {
 bool fc_render(
     const fc_calibration_t *c, const fc_thermal_t *t, const uint8_t *rgb, uint8_t *dst, size_t size
 ) {
-    if (!fc_calibration_valid(c) || !t || !rgb || !dst || size < (size_t)c->width * c->height * 3) {
+    return c && fc_render_preview(c, t, rgb, dst, c->width, c->height, size);
+}
+
+bool fc_render_preview(
+    const fc_calibration_t *c, const fc_thermal_t *t, const uint8_t *rgb, uint8_t *dst,
+    unsigned width, unsigned height, size_t size
+) {
+    if (!fc_calibration_valid(c) || !t || !rgb || !dst || !width || !height ||
+        width > c->width || height > c->height || size < (size_t)width * height * 3) {
         return false;
     }
 
-    for (unsigned y = 0; y < c->height; y++) {
-        for (unsigned x = 0; x < c->width; x++) {
-            size_t i = ((size_t)y * c->width + x) * 3;
+    for (unsigned y = 0; y < height; y++) {
+        for (unsigned x = 0; x < width; x++) {
+            size_t i = ((size_t)y * width + x) * 3;
             float u, v, temp;
-            memcpy(dst + i, rgb + i, 3);
+            if (dst != rgb) {
+                memcpy(dst + i, rgb + i, 3);
+            }
+            float source_x = (x + .5f) * c->width / width - .5f;
+            float source_y = (y + .5f) * c->height / height - .5f;
 
-            if (!project(c->rgb_to_thermal, x, y, &u, &v) || !fc_bicubic(t, u, v, &temp)) {
+            if (!project(c->rgb_to_thermal, source_x, source_y, &u, &v) ||
+                !fc_bicubic(t, u, v, &temp)) {
                 continue;
             }
 

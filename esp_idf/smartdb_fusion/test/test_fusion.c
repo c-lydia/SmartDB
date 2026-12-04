@@ -16,7 +16,67 @@ static void reset(void) {
     thermal.end_us = 1000000;
 }
 
+static void preview_tests(void) {
+    uint8_t small[80 * 60 * 3], overlay[sizeof(small)], in_place[sizeof(small)];
+    fc_calibration_t preview_cal = cal;
+    reset();
+    memset(small, 35, sizeof(small));
+    memcpy(in_place, small, sizeof(small));
+    assert(fc_render_preview(&cal, &thermal, small, overlay, 80, 60, sizeof(small)));
+    assert(fc_render_preview(&cal, &thermal, in_place, in_place, 80, 60, sizeof(small)));
+    assert(!memcmp(overlay, in_place, sizeof(overlay)));
+    assert(memcmp(small, overlay, sizeof(small)));
+    assert(!fc_render_preview(&cal, &thermal, small, overlay, 0, 60, sizeof(small)));
+    assert(!fc_render_preview(&cal, &thermal, small, overlay, 80, 0, sizeof(small)));
+    assert(!fc_render_preview(&cal, &thermal, small, overlay, 321, 60, sizeof(small)));
+    assert(!fc_render_preview(&cal, &thermal, small, overlay, 80, 241, sizeof(small)));
+    assert(!fc_render_preview(&cal, &thermal, small, overlay, 80, 60, sizeof(small) - 1));
+    assert(!fc_render_preview(NULL, &thermal, small, overlay, 80, 60, sizeof(small)));
+    assert(!fc_render(NULL, &thermal, rgb, fused, sizeof(rgb)));
+
+    /* The first 4x4 RGB block has source centre (1.5,1.5), not (0,0).
+     * A thermal x ramp and a 0.1 transform make the expected temperature 0.15. */
+    for (int y = 0; y < FC_TH; y++) {
+        for (int x = 0; x < FC_TW; x++) {
+            thermal.celsius[y * FC_TW + x] = x;
+        }
+    }
+    const float mapping[9] = {.1f, 0, 0, 0, .1f, 0, 0, 0, 1};
+    memcpy(preview_cal.rgb_to_thermal, mapping, sizeof(mapping));
+    preview_cal.display_min_c = 0;
+    preview_cal.display_max_c = 31;
+    preview_cal.opacity = 1;
+    assert(fc_render_preview(&preview_cal, &thermal, small, overlay, 80, 60, sizeof(small)));
+    /* Interior block (x=7,y=7) maps to (2.95,2.95); cubic interpolation of
+     * a linear ramp is exact away from clamped boundaries. */
+    size_t i = (7 * 80 + 7) * 3;
+    assert(overlay[i] == (uint8_t)lroundf(255 * 2 * 2.95f / 31));
+    assert(overlay[i + 1] == 0);
+    assert(overlay[i + 2] == (uint8_t)lroundf(255 * (1 - 2 * 2.95f / 31)));
+
+    /* Invalid/corrected native samples leave RGB untouched, including in place. */
+    memset(thermal.valid, 0, sizeof(thermal.valid));
+    assert(fc_render_preview(&preview_cal, &thermal, small, overlay, 80, 60, sizeof(small)));
+    assert(!memcmp(small, overlay, sizeof(small)));
+
+    reset();
+    fc_region_t panel = {"panel", 0, 0, 319, 239, 4};
+    fc_measurement_t before, after;
+    assert(fc_measure(&cal, &thermal, &panel, 1, &before));
+    assert(fc_render_preview(&cal, &thermal, small, overlay, 80, 60, sizeof(small)));
+    assert(fc_measure(&cal, &thermal, &panel, 1, &after));
+    assert(before.samples == after.samples && before.max_c == after.max_c &&
+           before.mean_c == after.mean_c && before.supported == after.supported);
+
+    /* Full-size in-place rendering must also remain byte-identical for S3. */
+    assert(fc_render(&cal, &thermal, rgb, fused, sizeof(rgb)));
+    assert(fc_render(&cal, &thermal, rgb, rgb, sizeof(rgb)));
+    assert(!memcmp(rgb, fused, sizeof(rgb)));
+    assert(fc_bmp_size(80, 60) == 14454);
+}
+
 int main(int argc, char **argv) {
+    preview_tests();
     reset();
     assert(fc_calibration_valid(&cal));
     fc_calibration_t bad = cal;
@@ -115,6 +175,19 @@ int main(int argc, char **argv) {
         FILE *f = fopen(argv[1], "wb");
         assert(f);
         assert(fwrite(b, 1, size, f) == size);
+        fclose(f);
+        free(b);
+
+        uint8_t small[80 * 60 * 3];
+        fc_demo(&thermal, small, 80, 60, 1000000);
+        assert(fc_render_preview(&cal, &thermal, small, small, 80, 60, sizeof(small)));
+        size = fc_bmp_size(80, 60);
+        b = malloc(size);
+        assert(b && fc_bmp(small, 80, 60, b, size));
+        char preview_path[512];
+        snprintf(preview_path, sizeof(preview_path), "%s.wroom.bmp", argv[1]);
+        f = fopen(preview_path, "wb");
+        assert(f && fwrite(b, 1, size, f) == size);
         fclose(f);
         free(b);
     }

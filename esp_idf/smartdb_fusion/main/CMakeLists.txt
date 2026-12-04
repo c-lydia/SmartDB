@@ -3,11 +3,8 @@ if(SMARTDB_WROOM AND NOT IDF_TARGET STREQUAL "esp32")
 endif()
 
 if(IDF_TARGET STREQUAL "esp32s3" OR SMARTDB_WROOM)
-    if(SMARTDB_WROOM)
-        set(controller_app "app_wroom.c")
-    else()
-        set(controller_app "app_s3.c")
-    endif()
+    # Both controllers run the fusion pipeline; WROOM uses bounded internal-RAM previews.
+    set(controller_app "app_s3.c")
     idf_component_register(SRCS "${controller_app}" "network.c" "thermal_sensor.c" "sensor_bus.c" "system_control.c" "telemetry.c" "cloud_control.c" "device_settings.c" "serial_setup.c"
         INCLUDE_DIRS "." "../config"
         REQUIRES fusion_core mlx90640 esp_jpeg esp_http_client esp_http_server

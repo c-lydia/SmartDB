@@ -1,4 +1,5 @@
 #include "device_settings.h"
+#include "board_config.h"
 #include "serial_setup.h"
 #include "project_config.h"
 #include "calibration.h"
@@ -26,7 +27,7 @@
 #include <string.h>
 #include <strings.h>
 
-#define RGB_BYTES (SMARTDB_FRAME_WIDTH * SMARTDB_FRAME_HEIGHT * 3)
+#define RGB_BYTES (SMARTDB_PREVIEW_WIDTH * SMARTDB_PREVIEW_HEIGHT * 3)
 
 static SemaphoreHandle_t lock;
 static fc_calibration_t calibration;
@@ -116,7 +117,11 @@ static esp_err_t fetch_camera(
     if (err == ESP_OK) {
         int64_t content = esp_http_client_fetch_headers(client);
 
-        if (content <= 0 || content > SMARTDB_MAX_JPEG ||
+        if (content > SMARTDB_MAX_JPEG) {
+            ESP_LOGW("fusion", "Camera JPEG too large: %lld bytes (limit %u); lower camera JPEG quality",
+                     (long long)content, (unsigned)SMARTDB_MAX_JPEG);
+            err = ESP_ERR_INVALID_SIZE;
+        } else if (content <= 0 ||
             esp_http_client_get_status_code(client) != 200 ||
             strcmp(headers.id, device_settings()->camera_id) ||
             strcmp(headers.policy, "fresh-after-request") || !headers.boot[0] || !headers.seq[0]) {
@@ -160,7 +165,11 @@ static esp_err_t decode(uint8_t *jpeg, size_t len, uint8_t *rgb) {
         .outbuf = rgb,
         .outbuf_size = RGB_BYTES,
         .out_format = JPEG_IMAGE_FORMAT_RGB888,
+        #if SMARTDB_WROOM
+        .out_scale = JPEG_IMAGE_SCALE_1_4
+#else
         .out_scale = JPEG_IMAGE_SCALE_0
+#endif
     };
     esp_jpeg_image_output_t info;
     esp_err_t err = esp_jpeg_get_image_info(&cfg, &info);
@@ -174,29 +183,56 @@ static esp_err_t decode(uint8_t *jpeg, size_t len, uint8_t *rgb) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    return esp_jpeg_decode(&cfg, &info);
+    err = esp_jpeg_decode(&cfg, &info);
+    if (err == ESP_OK && (info.width != SMARTDB_PREVIEW_WIDTH ||
+                         info.height != SMARTDB_PREVIEW_HEIGHT || info.output_len != RGB_BYTES)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return err;
 }
 
-static void *external(size_t size) {
+static void *image_memory(size_t size) {
+#if SMARTDB_WROOM
+    return heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
     return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
 }
 
 static void fusion_task(void *unused) {
     (void)unused;
-    uint8_t *jpeg = external(SMARTDB_MAX_JPEG), *rgb = external(RGB_BYTES),
-            *fused = external(RGB_BYTES), *bmp = external(bmp_size);
-    fc_thermal_t *thermal = external(sizeof(*thermal));
-
-    if (!jpeg || !rgb || !fused || !bmp || !thermal) {
-        free(jpeg);
+    /* JPEG bytes are no longer needed after decode: reuse that storage for the
+     * encoded BMP. Overlay RGB in place to avoid a second decoded image. */
+    size_t work_size = SMARTDB_MAX_JPEG > bmp_size ? SMARTDB_MAX_JPEG : bmp_size;
+    uint8_t *work = NULL, *rgb = NULL, *published = NULL;
+    fc_thermal_t *thermal = NULL;
+    for (;;) {
+        if (!SMARTDB_DEMO && !atomic_load(&network_ready)) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        work = image_memory(work_size);
+        rgb = image_memory(RGB_BYTES);
+        thermal = image_memory(sizeof(*thermal));
+        published = image_memory(bmp_size);
+        if (work && rgb && thermal && published) {
+            xSemaphoreTake(lock, portMAX_DELAY);
+            published_bmp = published;
+            xSemaphoreGive(lock);
+            break;
+        }
+        free(work);
         free(rgb);
-        free(fused);
-        free(bmp);
         free(thermal);
-        unavailable("PSRAM allocation failed");
-        vTaskDelete(NULL);
-        return;
+        free(published);
+        unavailable("fusion buffers unavailable; retrying");
+        vTaskDelay(pdMS_TO_TICKS(5000));
     }
+    uint8_t *jpeg = work, *bmp = work;
+    ESP_LOGI("fusion", "%s: source %ux%u, preview %ux%u; image buffers %u bytes",
+             SMARTDB_BOARD_NAME, SMARTDB_FRAME_WIDTH, SMARTDB_FRAME_HEIGHT,
+             SMARTDB_PREVIEW_WIDTH, SMARTDB_PREVIEW_HEIGHT,
+             (unsigned)(work_size + RGB_BYTES + bmp_size + sizeof(*thermal)));
 
     fc_measurement_t previous[FC_MAX_REGIONS] = {0};
     int64_t previous_time = 0;
@@ -213,12 +249,18 @@ static void fusion_task(void *unused) {
 
         if (SMARTDB_DEMO) {
             rs = re = esp_timer_get_time();
-            fc_demo(thermal, rgb, SMARTDB_FRAME_WIDTH, SMARTDB_FRAME_HEIGHT, rs);
+            fc_demo(thermal, rgb, SMARTDB_PREVIEW_WIDTH, SMARTDB_PREVIEW_HEIGHT, rs);
             snprintf(frame, sizeof(frame), "synthetic");
         } else {
-            if (fetch_camera(jpeg, &jpeg_len, &rs, &re, frame, sizeof(frame)) != ESP_OK ||
-                decode(jpeg, jpeg_len, rgb) != ESP_OK) {
-                unavailable("fresh camera JPEG unavailable");
+            esp_err_t fetched = fetch_camera(jpeg, &jpeg_len, &rs, &re, frame, sizeof(frame));
+            if (fetched != ESP_OK) {
+                unavailable(fetched == ESP_ERR_INVALID_SIZE ? "camera JPEG exceeds preview limit" :
+                            "fresh camera JPEG unavailable");
+                previous_time = 0;
+                goto next;
+            }
+            if (decode(jpeg, jpeg_len, rgb) != ESP_OK) {
+                unavailable("camera JPEG decode failed; QVGA required");
                 previous_time = 0;
                 goto next;
             }
@@ -247,8 +289,9 @@ static void fusion_task(void *unused) {
         fc_measurement_t current[FC_MAX_REGIONS];
 
         if (!fc_measure(&calibration, thermal, installation_regions, region_count, current) ||
-            !fc_render(&calibration, thermal, rgb, fused, RGB_BYTES) ||
-            !fc_bmp(fused, calibration.width, calibration.height, bmp, bmp_size)) {
+            !fc_render_preview(&calibration, thermal, rgb, rgb,
+                               SMARTDB_PREVIEW_WIDTH, SMARTDB_PREVIEW_HEIGHT, RGB_BYTES) ||
+            !fc_bmp(rgb, SMARTDB_PREVIEW_WIDTH, SMARTDB_PREVIEW_HEIGHT, bmp, bmp_size)) {
             unavailable("fusion configuration invalid");
             previous_time = 0;
             goto next;
@@ -302,7 +345,7 @@ static void fusion_task(void *unused) {
         snprintf(camera_frame, sizeof(camera_frame), "%s", frame);
         xSemaphoreGive(lock);
     next:
-        vTaskDelay(pdMS_TO_TICKS(250));
+        vTaskDelay(pdMS_TO_TICKS(SMARTDB_FUSION_INTERVAL_MS));
     }
 }
 
@@ -315,6 +358,16 @@ static cJSON *snapshot_json(void) {
 
     xSemaphoreTake(lock, portMAX_DELAY);
     bool fresh = ready && esp_timer_get_time() - published_start <= SMARTDB_MAX_AGE_US;
+    cJSON_AddStringToObject(root, "board", SMARTDB_BOARD_NAME);
+    cJSON_AddBoolToObject(root, "fusion_available", true);
+    cJSON_AddNumberToObject(root, "preview_width", SMARTDB_PREVIEW_WIDTH);
+    cJSON_AddNumberToObject(root, "preview_height", SMARTDB_PREVIEW_HEIGHT);
+    cJSON_AddNumberToObject(root, "source_width", SMARTDB_FRAME_WIDTH);
+    cJSON_AddNumberToObject(root, "source_height", SMARTDB_FRAME_HEIGHT);
+    cJSON_AddBoolToObject(root, "cloud_preview_available", !SMARTDB_WROOM);
+    cJSON_AddNumberToObject(root, "heap_free_bytes", heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    cJSON_AddNumberToObject(root, "heap_largest_block_bytes",
+                           heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     cJSON_AddBoolToObject(root, "ready", fresh);
     cJSON_AddBoolToObject(root, "synthetic", SMARTDB_DEMO);
     cJSON_AddStringToObject(root, "reason", ready && !fresh ? "frame stale" : reason);
@@ -395,9 +448,10 @@ static char *telemetry_payload(void) {
     return json;
 }
 
+#if !SMARTDB_WROOM
 static telemetry_frame_t cloud_frame(void) {
     telemetry_frame_t frame = {0};
-    uint8_t *copy = external(bmp_size);
+    uint8_t *copy = image_memory(bmp_size);
 
     if (!copy) {
         return frame;
@@ -425,6 +479,7 @@ static telemetry_frame_t cloud_frame(void) {
 
     return frame;
 }
+#endif
 
 static esp_err_t status(httpd_req_t *req) {
     if (!request_authorized(req)) {
@@ -456,7 +511,7 @@ static esp_err_t picture(httpd_req_t *req) {
         return ESP_OK;
     }
 
-    uint8_t *snapshot = external(bmp_size);
+    uint8_t *snapshot = image_memory(bmp_size);
 
     if (!snapshot) {
         return ESP_ERR_NO_MEM;
@@ -547,11 +602,18 @@ static void network_task(void *arg) {
     }
 
     atomic_store(&network_ready, true);
+#if SMARTDB_WROOM
+    /* The cloud bitmap endpoint currently accepts only 320x240. Regional
+     * measurements still upload; the 80x60 fused preview is served locally. */
+    telemetry_start(telemetry_payload, NULL);
+#else
     telemetry_start(telemetry_payload, cloud_frame);
+#endif
     vTaskDelete(NULL);
 }
 
 void app_main(void) {
+    ESP_LOGI("fusion", "%s: ESP32-CAM via Wi-Fi, MLX90640 via I2C", SMARTDB_BOARD_NAME);
     ESP_ERROR_CHECK(system_start());
     ESP_ERROR_CHECK(device_settings_init());
     ESP_ERROR_CHECK(serial_setup_start());
@@ -570,12 +632,10 @@ void app_main(void) {
         return;
     }
 
-    bmp_size = fc_bmp_size(calibration.width, calibration.height);
+    bmp_size = fc_bmp_size(SMARTDB_PREVIEW_WIDTH, SMARTDB_PREVIEW_HEIGHT);
     lock = xSemaphoreCreateMutex();
-    published_bmp = external(bmp_size);
-
-    if (!lock || !published_bmp) {
-        ESP_LOGE("fusion", "PSRAM/mutex allocation failed");
+    if (!lock) {
+        ESP_LOGE("fusion", "Fusion mutex allocation failed");
         return;
     }
 
@@ -583,7 +643,8 @@ void app_main(void) {
         unavailable("network task allocation failed");
     }
 
-    if (xTaskCreatePinnedToCore(fusion_task, "fusion", 16384, NULL, 4, NULL, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(fusion_task, "fusion", SMARTDB_WROOM ? 8192 : 16384,
+                              NULL, 4, NULL, 0) != pdPASS) {
         unavailable("fusion task allocation failed");
     }
 }
