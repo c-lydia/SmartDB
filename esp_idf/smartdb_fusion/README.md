@@ -16,6 +16,44 @@ not one file at a time.** J6 supplies the external camera's USB power; image dat
 The MLX90640 connects to the selected main controller over I²C. The existing older SD-card camera experiment is
 separate from this project.
 
+## Camera readiness and limitations
+
+Reviewed **9 December 2026** for the DevKit V1/WROOM main controller and separate
+ESP32-CAM. `smartdb_wroom`, `smartdb_s3` and `esp32cam` compiled successfully in an
+isolated copy. Five C test programs and 32 Python tests passed. These checks cover
+software behavior; no board was flashed or live image/temperature captured during
+this review.
+
+| Path | Implemented behavior | What still needs checking |
+|---|---|---|
+| ESP32-CAM RGB | Authenticated fresh 320×240 JPEG at `/capture`, AI Thinker pin map, PWDN GPIO32 | Camera startup, PSRAM, Wi-Fi and actual JPEG capture with this firmware |
+| MLX90640 thermal | Native 32×24 temperatures over I²C `0x33`; WROOM SDA21/SCL22 | Supply, common ground, 3.3 V pull-ups and plausible changing temperatures |
+| WROOM fused view | 80×60 preview from QVGA RGB and native thermal samples | Valid camera/thermal frames, timing and measured registration |
+
+The [older SD-card diagnostic](../esp32_cam/esp32_cam/README.md) records ten valid
+OV3660 JPEG captures on 22 November 2026. That run used **internal DRAM and a 24 MHz
+camera clock**. This project's `main/app_camera.c` uses **PSRAM and 20 MHz**. The
+earlier success does not validate the current memory/clock settings or the HTTP path.
+The current camera target requires working PSRAM; the WROOM main-controller target
+does not. The diagnostic SoftAP does not provide the `/capture` API required here.
+
+If thermal initialization fails, `system_control.c` logs `MLX initialization failed`
+and deletes the acquisition task. Correct the wiring/power with power disconnected,
+then reboot the main controller: it does not retry initialization automatically.
+Later frame-read failures invalidate the temperature and subsequent captures are
+attempted again. A missing/stale temperature appears as `null`, not zero degrees.
+
+`config/calibration.h` starts with `.enabled = false`. A combined image therefore
+remains unavailable until measured alignment is installed. Do not enable an identity
+transform merely to obtain an image. On WROOM, JPEG input must also fit within
+**32 KiB**, even though the camera endpoint allows up to 128 KiB. A successful RGB
+capture and a valid thermal reading can coexist with `ready: false` for fusion.
+
+Follow the [separate RGB and thermal checks](DEVKIT_V1_SETUP.md#check-each-camera-before-calibration)
+before attempting alignment. Source: [camera startup](main/app_camera.c),
+[thermal acquisition](main/thermal_sensor.c), [thermal task](main/system_control.c)
+and [installation calibration](config/calibration.h).
+
 ## ESP32 DevKit V1 (WROOM)
 
 Use `smartdb_wroom` for the replacement main board. It runs the same SCT/ADS1115,
@@ -395,7 +433,8 @@ architecture work and are not claimed by this bench firmware.
 
 ```sh
 python3 -m pip install -r test/requirements.txt
-pio run -e smartdb_s3 -e smartdb_s3_demo -e esp32cam
+pio run -e smartdb_wroom -e smartdb_s3 -e esp32cam
+# Optional synthetic demonstration: pio run -e smartdb_s3_demo
 sh tools/check.sh
 ```
 

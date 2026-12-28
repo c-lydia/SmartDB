@@ -1,0 +1,10 @@
+{% extends "!layout.html" %}
+
+{% block sidebartitle %}
+  {{ super() }}
+  <div class="smartdb-doc-version">Docs {{ release }}</div>
+  <a class="smartdb-source-repository" href="{{ source_repository }}">
+    <span class="fa fa-github" aria-hidden="true"></span> GitHub source
+  </a>
+{% endblock %}
+

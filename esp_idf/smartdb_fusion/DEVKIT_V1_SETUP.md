@@ -161,6 +161,33 @@ retain their previous selection until you change it.
 Settings persist in NVS across ordinary firmware uploads. `.setup.json` contains
 local credentials and must stay out of Git. USB status does not reveal passwords.
 
+### Check each camera before calibration
+
+First verify the two inputs independently. No relay re-arm or cloud connection is
+needed for these checks.
+
+1. **Thermal:** power the MLX90640 from a compatible 3.3 V supply, with common GND,
+   SDA on GPIO21 and SCL on GPIO22. The device address is `0x33`; bus pull-ups go
+   to 3.3 V. Reset WROOM after wiring it. Use menu **5**, USB `info`, or authenticated
+   `GET /status`. The `temperature` field is the maximum valid native sample, in °C.
+   It should be finite and change when a warmer object enters the field of view.
+   A `null` value means unavailable/stale data; a plausible response is a functional
+   check, not temperature-accuracy calibration.
+2. **RGB:** use the camera's own IP and the shared local API token with authenticated
+   `GET /capture` (for example through Postman). Expect HTTP 200, `image/jpeg`, a
+   viewable 320×240 image and `X-Capture-Policy: fresh-after-request`. Repeat the request
+   and check that `X-Camera-Sequence` advances. The camera has no `/status` endpoint.
+   USB `info` confirms settings/IP but does not prove that capture works.
+3. **Fusion:** inspect `/status` on WROOM. Its `ready` and `reason` fields describe
+   the combined image. `camera alignment not configured` is expected before measured
+   calibration, even if RGB capture and the thermal temperature both work.
+
+The current `esp32cam` build uses PSRAM and a 20 MHz camera clock. The older
+SD-card diagnostic's recorded OV3660 success used internal DRAM and 24 MHz, so
+repeat capture with the current firmware. Do not flash the camera target onto WROOM.
+For a missing sensor at startup, look for `MLX initialization failed`: the thermal
+task stops until reboot. Correct connections with power disconnected before restarting.
+
 ## 5. Calibrate and verify Wi-Fi fusion
 
 Keep the ESP32-CAM configured for **QVGA (320×240)**. The WROOM performs the 4:1
@@ -229,7 +256,7 @@ can open the relay but cannot close it.
 | `adc_clipped` | Burden/bias circuit and input range; the ADC is configured for ±0.256 V differential. |
 | `insufficient_samples` or `sample_gap_over_20ms` | I²C errors/contention, wiring, or sampling delays. The firmware rejects the window instead of reporting an unreliable current. |
 | Current near zero despite a load | Confirm AC, a single conductor through the clamp, closed clamp, correct SCT/interface, and actual current flow. An unplugged CT can also look like zero. |
-| `MLX initialization failed` | Thermal module power, address `0x33`, and shared I²C wiring. SCT diagnostics still run. |
+| `MLX initialization failed` | Check module power, address `0x33`, and SDA21/SCL22 with power disconnected. Reboot after correction: initialization is not retried. SCT diagnostics still run. |
 | Relay remains open | Inspect commissioning, sensor validity, trip reason and local re-arm conditions. Check active-high driver compatibility. |
 | `fresh camera JPEG unavailable` | Camera power/IP, same LAN, client isolation, shared token and camera ID; use this project's `/capture` firmware, which supplies freshness headers. |
 | `camera alignment not configured` | Generate `config/calibration.h` from measured 320×240 / 32×24 correspondences, then rebuild/upload WROOM. |
@@ -242,6 +269,8 @@ can open the relay but cannot close it.
 
 Host fusion tests cover reduced-preview mapping, in-place rendering, buffer bounds,
 invalid thermal pixels, BMP size, and preservation of native region measurements.
-Build and host-test results are recorded with the change. WROOM uses the shared
+On 9 December 2026, the WROOM, S3 and ESP32-CAM builds, five C test programs and
+32 Python tests passed in an isolated copy. No firmware was flashed and no live
+camera image or temperature reading was verified in that review. WROOM uses the shared
 fusion/controller sources with PSRAM disabled. **Physical sensor accuracy, wiring and relay
 behavior still need bench verification; compilation is not hardware validation.**

@@ -1,3 +1,15 @@
+.smartdb-doc-version {
+  color: #fff;
+  font-size: 0.9rem;
+  margin-top: 0.65rem;
+}
+.wy-side-nav-search a.smartdb-source-repository {
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: normal;
+  margin-bottom: 0;
+}
+
 /* The existing monochrome SmartDB mark stays legible on the blue navigation. */
 .wy-side-nav-search a img.logo {
   width: 140px;
@@ -28,4 +40,62 @@ pre.mermaid svg {
     border: 0;
     break-inside: avoid;
   }
+}
+
+/* Keep the version control visible above the page, including on mobile. */
+.wy-breadcrumbs li.smartdb-page-tools {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+.smartdb-version-menu {
+  position: relative;
+  font-size: 0.875rem;
+}
+.smartdb-version-menu summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #24678d;
+  border-radius: 4px;
+  background: #24759e;
+  color: white;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+.smartdb-version-menu summary::-webkit-details-marker { display: none; }
+.smartdb-version-menu summary:focus-visible {
+  outline: 3px solid #172e43;
+  outline-offset: 2px;
+}
+.smartdb-version-options {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.3rem);
+  z-index: 20;
+  width: 220px;
+  padding: 0.35rem;
+  border: 1px solid #c9d5df;
+  border-radius: 4px;
+  background: white;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 15%);
+}
+.smartdb-version-options a {
+  display: block;
+  padding: 0.6rem;
+  color: #245b7a;
+}
+.smartdb-version-options a:hover,
+.smartdb-version-options a:focus-visible { background: #edf4f8; }
+@media screen and (max-width: 768px) {
+  .wy-breadcrumbs li.smartdb-page-tools {
+    float: none;
+    flex-wrap: wrap;
+    width: 100%;
+    margin-top: 0.75rem;
+  }
+  .smartdb-version-options { right: auto; left: 0; }
 }

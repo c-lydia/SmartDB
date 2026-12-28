@@ -3,7 +3,8 @@
 The [setup menu](../firmware/index.md) uses this protocol to provision either board without
 rebuilding firmware. It also supports manual inspection through
 [ByteLab's Protocol page](../related/bytelab.md). Connect each board directly to the computer:
-S3 through J4 USB-C, camera through its USB programmer base. J6 is power only.
+DevKit V1 through its onboard USB port, S3 through J4 USB-C, and camera through
+its USB programmer base. J6 on the S3 PCB is power only.
 
 ## Framing
 
@@ -25,16 +26,17 @@ There is no HTTP bearer authentication on this physical USB interface.
 
 | `op` | Boards | Request `data` | Response / effect |
 |---|---|---|---|
-| `info` | Both | Omitted | `protocol: 1`, `board`, MAC `device_id`, `uptime_ms`, `ip`, redacted active `settings`; S3 also includes control status |
-| `save_settings` | Both | Complete eight-field settings object | Persists settings; `restart_required: true`; S3 opens relay on the attempt |
-| `restart` | Both | Omitted | Acknowledges, then restarts after about 200 ms; S3 opens relay |
-| `read_control` | S3 | Omitted | Applied five-field configuration in `config` |
-| `write_control` | S3 | Complete control configuration | Same validation/persistence as HTTP `PUT /config`; relay opens on accepted update |
-| `open_relay` | S3 | Omitted | Opens relay without clearing a latched trip |
+| `info` | Both | Omitted | `protocol: 1`, `board`, MAC `device_id`, `uptime_ms`, `ip`, redacted active `settings`; WROOM/S3 also include control status |
+| `save_settings` | Both | Complete eight-field settings object | Persists settings; `restart_required: true`; WROOM/S3 open the relay on the attempt |
+| `restart` | Both | Omitted | Acknowledges, then restarts after about 200 ms; WROOM/S3 open the relay |
+| `read_control` | WROOM / S3 | Omitted | Applied five-field configuration in `config` |
+| `write_control` | WROOM / S3 | Complete control configuration | Same validation/persistence as HTTP `PUT /config`; relay opens on accepted update |
+| `open_relay` | WROOM / S3 | Omitted | Opens relay without clearing a latched trip |
 
-`board` is `smartdb_s3` or `esp32cam`. `ip` is empty while offline. USB `info` includes
-control measurements on S3, but no fusion image/region metadata. Use HTTP `/status` for
-that metadata. Camera requests for S3-only operations return `ESP_ERR_INVALID_ARG`.
+`board` is `smartdb_wroom`, `smartdb_s3` or `esp32cam`. `ip` is empty while offline.
+USB `info` includes control measurements on WROOM/S3, but no fusion image/region
+metadata. Use HTTP `/status` for that metadata. Camera requests for controller-only
+operations return `ESP_ERR_INVALID_ARG`. Camera settings/IP readback does not verify capture.
 
 ## Read and update control limits
 
@@ -63,7 +65,7 @@ bytes, excluding the terminating NUL used internally.
 |---|---|
 | `wifi_ssid` | 1–32 bytes |
 | `wifi_password` | 8–63 bytes; WPA2 network password |
-| `api_token` | 24–96 printable ASCII bytes without spaces; shared S3/camera HTTP token |
+| `api_token` | 24–96 printable ASCII bytes without spaces; shared controller/camera HTTP token |
 | `camera_url` | Up to 191 bytes; `http://` camera capture URL, e.g. `http://192.168.1.50/capture` |
 | `camera_id` | 1–63 bytes; expected camera identity |
 | `installation_id` | 1–63 bytes; installation identifier |

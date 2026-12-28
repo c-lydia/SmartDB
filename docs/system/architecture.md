@@ -4,6 +4,11 @@ Updated 10 October 2026. This page describes implemented bench behavior. The
 [full architecture specification](../architecture_full_v1.1.md) also contains future
 production requirements; those requirements are not a claim that every service exists.
 
+The diagram below describes the custom S3 PCB. The supported **DevKit V1/WROOM**
+variant runs the same sensing/control pipeline with MLX90640 on GPIO21/22 and an
+80×60 fused preview. Its separate ESP32-CAM also sends JPEGs over Wi-Fi. See the
+[DevKit setup and camera checks](../firmware/devkit-v1.md).
+
 ## Responsibilities and data flow
 
 ```mermaid

@@ -8,7 +8,7 @@ then mapped to website pages or Sphinx downloads, including assets outside docs/
 import os
 import re
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
@@ -17,6 +17,7 @@ PAGES = {
     "system/index": "cloud/README.md",
     "system/console": "dashboard/README.md",
     "firmware/index": "esp_idf/smartdb_fusion/README.md",
+    "firmware/devkit-v1": "esp_idf/smartdb_fusion/DEVKIT_V1_SETUP.md",
     "hardware/index": "smart_db_v2/README.md",
     "hardware/board": "smart_db_v2/smart_db/README.md",
     "api/index": "postman/documents/README.md",
@@ -68,6 +69,16 @@ def web_text(text, original, page):
         else:
             output.append(line if fence else LINK.sub(replace, line))
     return "".join(output)
+
+
+def source_page_context(app, pagename, templatename, context, doctree):
+    """Link generated pages to their maintained GitHub source, not placeholders."""
+    if doctree is None:
+        return
+    relative = PAGES.get(pagename, f"docs/{pagename}.md")
+    repository = app.config.html_context["source_repository"]
+    branch = app.config.html_context["source_branch"]
+    context["github_source_url"] = f"{repository}/blob/{quote(branch, safe='')}/{quote(relative)}"
 
 
 def load_project_page(app, docname, source):
