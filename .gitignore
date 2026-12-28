@@ -77,3 +77,8 @@ backend/.pytest_cache/
 *.kicad_prl
 *.lck
 **/.history/
+
+# Local files and generated output
+__pycache__/
+*.py[cod]
+/esp_idf/blink/build/
