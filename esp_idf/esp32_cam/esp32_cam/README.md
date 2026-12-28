@@ -13,16 +13,20 @@ SCCB camera bus, capturing JPEG frames, and saving them to a microSD card.
 
 - The firmware builds successfully.
 - The current SoftAP is `esp_not_esp-ing` with password `SmartDBesp32cam`.
-- The latest captured run successfully started Wi-Fi and mounted the SD card.
-- Camera initialization failed because the sensor did not acknowledge SCCB
-  reads or writes; no frames were captured in that run.
+- Hardware verification on 2026-11-22, after correcting PWDN to GPIO32 and
+  removing the pre-initialization scan, detected an OV3660 at SCCB address `0x3c`.
+- Wi-Fi started, the SD card mounted, and all 10 frames were captured with valid
+  JPEG headers and saved to the card. The card then unmounted successfully.
+- No I2C timeouts occurred in that run. Two initial `NO-SOI` warnings occurred
+  during sensor setup, before the successful captures; image appearance has not
+  been inspected.
 
 At startup the application:
 
 1. Creates a Wi-Fi SoftAP.
 2. Mounts a FAT-formatted microSD card in SDMMC 1-bit mode.
-3. Checks the SCCB SDA/SCL levels and scans for a camera sensor.
-4. Initializes the camera and captures 10 QVGA JPEG frames at two-second
+3. Lets the camera driver start XCLK, cycle PWDN on GPIO32, and probe SCCB.
+4. Captures 10 QVGA JPEG frames at two-second
    intervals.
 5. Saves successful captures as `/sdcard/frame_0000.jpg` through
    `/sdcard/frame_0009.jpg`, then unmounts the card.
@@ -42,10 +46,14 @@ connector:
 | SCCB SDA | 26 | SCCB SCL | 27 |
 | D0-D3 | 5, 18, 19, 21 | D4-D7 | 36, 39, 34, 35 |
 | VSYNC | 25 | HREF | 23 |
-| RESET | Not connected | PWDN | Not connected |
+| RESET | Not connected | PWDN | 32 (active high) |
 
 The current camera configuration uses internal DRAM rather than PSRAM, one
 frame buffer, QVGA (320x240), JPEG quality 12, and a 24 MHz XCLK.
+
+The application does not scan SCCB before camera initialization: the sensor
+needs its clock and power sequence before probing. The camera driver owns the
+SCCB bus and performs sensor detection.
 
 The microSD card must be FAT-formatted. SDMMC and the camera share GPIOs on
 many ESP32-CAM boards, so concurrent use can be board-dependent. If either
@@ -111,7 +119,7 @@ camera images.
    idf.py -p /dev/ttyUSB0 monitor
    ```
 
-6. Watch for SoftAP startup, SD mounting, GPIO checks, the SCCB scan, camera
+6. Watch for SoftAP startup, SD mounting, camera sensor detection,
    initialization, and frame capture. Exit the monitor with `Ctrl+]`.
 7. On a successful run, wait for `SD card unmounted` before removing the card.
    Images are stored as `/sdcard/frame_0000.jpg` through `frame_0009.jpg`.
@@ -134,8 +142,6 @@ A normal run includes messages similar to:
 SmartDB ESP32-CAM basic test starting...
 WiFi SoftAP started. SSID:'esp_not_esp-ing' password:'SmartDBesp32cam'
 SD card mounted at /sdcard
-GPIO-level check: SDA=26 SCL=27
-Device responded at SCCB addr=0x30
 Camera initialised successfully
 Frame 0 captured:
   JPEG header: VALID
@@ -147,11 +153,12 @@ SD card unmounted
 Exact sensor addresses, IDs, frame sizes, and memory values depend on the
 connected module.
 
-## Latest monitor log explained
+## Historical failed monitor log explained
 
-The latest captured monitor session is
-`build/log/idf_py_stdout_output_514681`. It predates the current AP credentials,
-so its old SSID is historical output. The important results are:
+The older captured monitor session is
+`build/log/idf_py_stdout_output_514681`. It predates the current AP credentials
+and the GPIO32 power-sequence correction, so its failures below are historical
+and do not describe the successful verification above. The important results are:
 
 - ESP32 revision 3.1 booted successfully.
 - Wi-Fi started and DHCP assigned the AP address `192.168.4.1`.

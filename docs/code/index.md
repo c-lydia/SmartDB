@@ -1,8 +1,9 @@
 # Firmware code guide
 
-The firmware lives in `esp_idf/smartdb_fusion`. PlatformIO builds the source files into
-one image per board: `smartdb_s3` for the main board and `esp32cam` for the separate
-AI Thinker camera. `smartdb_s3_demo` produces synthetic fusion output and keeps the
+The firmware lives in `esp_idf/smartdb_fusion`. PlatformIO builds one image per board:
+`smartdb_wroom` for DevKit V1, `smartdb_s3` for the S3 PCB, and `esp32cam` for the
+separate AI Thinker camera. WROOM runs the shared controller/fusion implementation
+with an 80×60 preview in internal RAM; S3 uses a 320×240 preview and PSRAM. `smartdb_s3_demo` produces synthetic fusion output and keeps the
 relay off. Use the [setup menu](../firmware/index.md) to configure, build and flash.
 
 ## Build structure
@@ -49,7 +50,7 @@ documents the pinned source and local changes.
 
 ## Startup and task boundaries
 
-The S3 calls `system_start()` first, opening the relay and starting local protection.
+The main controller calls `system_start()` first, opening the relay and starting local protection.
 It then loads connection settings, starts USB setup, allocates fusion buffers and starts
 the network and fusion tasks. Waiting for Wi-Fi does not block local sensing/protection.
 The HTTP server and optional telemetry publisher start after the network is ready.
@@ -73,9 +74,13 @@ The camera starts USB setup before camera/network initialization. USB remains th
 path when credentials are missing or camera initialization fails; a running camera HTTP
 server returns 503 when a capture is unavailable.
 
+Thermal initialization failure logs `MLX initialization failed` and ends that task
+until reboot. Frame acquisition errors invalidate the reading but allow subsequent
+capture attempts. See the [camera checks](../firmware/devkit-v1.md#check-each-camera-before-calibration).
+
 ## Fusion and measurement
 
-The S3 fetches a fresh 320 × 240 JPEG over Wi-Fi and pairs its complete request/response
+The main controller fetches a fresh 320 × 240 JPEG over Wi-Fi and pairs its complete request/response
 interval with the MLX90640 acquisition interval. Their combined time span must fit within
 500 ms. Published images expire after 2 s. Calibration is disabled until the installation's
 correspondences have been measured and a valid transform has been supplied.

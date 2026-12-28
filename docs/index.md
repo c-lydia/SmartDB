@@ -6,9 +6,30 @@
 :align: center
 ```
 
-Build, configure and understand the current **SmartDB v2 bench system**: an ESP32-S3
-main board with SCT-013 AC current monitoring, MLX90640 thermal sensing, relay protection
-and RGB–thermal fusion, plus a separate ESP32-CAM for visible images.
+Build, configure and understand the current **SmartDB v2 bench system**: an ESP32
+DevKit V1/WROOM or SmartDB ESP32-S3 main controller with SCT-013 AC current monitoring,
+MLX90640 thermal sensing, relay protection and RGB–thermal fusion, plus a separate
+ESP32-CAM for visible images.
+
+**Documentation version: 2026.12.09** · [GitHub source](https://github.com/c-lydia/SmartDB).
+This date identifies the documentation release; the firmware family remains v2 bench.
+Each page links to its maintained source on GitHub.
+
+Using a DevKit V1? Start with the [DevKit wiring and camera checks](firmware/devkit-v1.md).
+RGB capture, thermal readings and the calibrated overlay are checked separately;
+successful builds alone do not establish working hardware.
+
+## Documentation release
+
+**2026.12.09 — current documentation**
+
+- Added DevKit V1 RGB and thermal camera checks, startup limitations and calibration requirements.
+- Corrected WROOM setup and API guidance, including the 80×60 preview and JPEG size limit.
+- Added GitHub source links and a version menu above each page.
+
+The version menu links to this release information. Only the current documentation
+release is available here; the [GitHub history](https://github.com/c-lydia/SmartDB/commits/main/)
+records source changes.
 
 ## Backend and frontend integration
 
@@ -24,10 +45,11 @@ and the [PCB downloads](hardware/index.md#files-and-previews) for the permanent 
 Open `esp_idf/smartdb_fusion` in VS Code and choose
 **Terminal → Run Task → SmartDB: Setup**. Or run `./setup.sh` from that folder.
 
-1. Enter Wi-Fi settings with menu **1**.
-2. Connect the camera's USB programmer directly to the computer and choose **2**.
-3. Connect the main board through J4 USB-C and choose **3**.
-4. Use **4** for protection limits, **5** for status, and **8** for the fused-image viewer.
+1. Choose **9** and select `smartdb_wroom` for DevKit V1 or `smartdb_s3` for the S3 PCB.
+2. Enter Wi-Fi settings with menu **1**.
+3. Connect the camera's USB programmer directly to the computer and choose **2**.
+4. Connect the DevKit's onboard USB port, or the S3's J4 USB-C, and choose **3**.
+5. Use **4** for protection limits, **5** for status, and **8** for the fused-image viewer.
 
 The menu can build and flash the correct firmware for each board. After that initial
 update, connection settings persist on the boards and can be changed over USB without
@@ -45,14 +67,16 @@ details. [ByteLab](related/bytelab.md) documents the related desktop development
 
 | Available now | Still requires validation or implementation |
 |---|---|
-| S3 and ESP32-CAM firmware, USB setup menu, saved Wi-Fi/configuration | Physical board provisioning and sensor/relay behavior |
+| WROOM, S3 and ESP32-CAM firmware, USB setup menu, saved Wi-Fi/configuration | Physical board provisioning and sensor/relay behavior |
 | Local AC current/thermal protection, physical re-arm, event history | Actual current accuracy, cutoff timing and component ratings |
 | Registered thermal overlay and native-sample region statistics | Measured camera alignment; trained cloud AI models |
 | Firebase HTTP API, telemetry/history, in-app alerts, command acknowledgements and stored fused preview | Live Firebase deployment, external notifications and production operations |
 | Optional local developer console and documented frontend API | User dashboard implementation by the frontend team |
 
-Firmware builds and host tests pass. Hardware operation has not been validated in this
-design session. The current scope is isolated low-voltage AC monitoring up to the 1 A
+On 9 December 2026, the `smartdb_wroom`, `smartdb_s3` and `esp32cam` builds,
+five C test programs and 32 Python tests passed. No boards were flashed or live sensor
+readings verified during that review. The older SD-card camera test is separate evidence;
+see [camera readiness and limitations](firmware/index.md#camera-readiness-and-limitations). The current scope is isolated low-voltage AC monitoring up to the 1 A
 bench limit; the board's logic supply remains regulated 5 V DC. This is not a mains-rated
 protection design. The architecture page separates the implemented bench system from
 the wider production requirements.
@@ -65,6 +89,7 @@ system/index
 system/architecture
 system/console
 firmware/index
+firmware/devkit-v1
 hardware/index
 hardware/board
 api/index

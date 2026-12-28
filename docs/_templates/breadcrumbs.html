@@ -1,0 +1,16 @@
+{% extends "!breadcrumbs.html" %}
+
+{% block breadcrumbs_aside %}
+  <li class="wy-breadcrumbs-aside smartdb-page-tools">
+    <details class="smartdb-version-menu">
+      <summary>Version {{ release }} <span aria-hidden="true">▾</span></summary>
+      <div class="smartdb-version-options">
+        <a href="{{ pathto(root_doc) }}">{{ release }} — current</a>
+        <a href="{{ pathto(root_doc) }}#documentation-release">Release details</a>
+      </div>
+    </details>
+    {% if github_source_url %}
+      <a href="{{ github_source_url }}" class="fa fa-github"> View source on GitHub</a>
+    {% endif %}
+  </li>
+{% endblock %}
