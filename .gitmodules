@@ -1,0 +1,3 @@
+[submodule "esp_idf/esp32_cam/esp32_cam/components/esp32-camera"]
+	path = esp_idf/esp32_cam/esp32_cam/components/esp32-camera
+	url = https://github.com/espressif/esp32-camera.git
